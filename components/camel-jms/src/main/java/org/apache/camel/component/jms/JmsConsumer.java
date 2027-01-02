@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
@@ -183,13 +184,26 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
      */
     @Override
     public void suspend() {
+        changeUnless(() -> isSuspending() || isStopping(), super::suspend);
+    }
+
+    /**
+     * Stops this consumer. As for {@link #suspend()}, a thread that processes a message of this consumer does not wait
+     * for another thread that already stops it.
+     */
+    @Override
+    public void stop() {
+        changeUnless(this::isStopping, super::stop);
+    }
+
+    private void changeUnless(BooleanSupplier alreadyChanging, Runnable change) {
         if (!EndpointMessageListener.isProcessingOnCurrentThread(this)) {
-            super.suspend();
+            change.run();
             return;
         }
         try {
             while (!lock.tryLock(100, TimeUnit.MILLISECONDS)) {
-                if (isSuspending() || isStopping()) {
+                if (alreadyChanging.getAsBoolean()) {
                     LOG.debug("Another thread already suspends or stops the consumer of {}", getEndpoint());
                     return;
                 }
@@ -199,7 +213,7 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
             return;
         }
         try {
-            super.suspend();
+            change.run();
         } finally {
             lock.unlock();
         }

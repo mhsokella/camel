@@ -206,6 +206,40 @@ class JmsSimpleConsumerRoutePolicyTest extends AbstractJMSTest {
         mock.assertIsSatisfied();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = { "", "&transacted=true", "&concurrentConsumers=3" })
+    void stoppedByAnotherThreadAndByThePolicy(String options) throws Exception {
+        String queue = queue("bothStop", options);
+        MockEndpoint mock = expectOthers(queue);
+        sendOthers(queue);
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicBoolean stop = new AtomicBoolean(true);
+
+        addRoute(queue, options, new RoutePolicySupport() {
+            @Override
+            public void onExchangeDone(Route route, Exchange exchange) {
+                if (stop.get()) {
+                    started.countDown();
+                    try {
+                        // the other thread stops the consumer, and waits for this message
+                        awaitStatus(queue, ServiceStatus.Stopping);
+                        stopConsumer(route.getConsumer());
+                    } catch (Exception e) {
+                        handleException(e);
+                    }
+                }
+            }
+        }, false);
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        JmsConsumer jmsConsumer = (JmsConsumer) context.getRoute(queue).getConsumer();
+        // less than the 10 seconds that the JMS client waits for the message
+        assertTimeout(Duration.ofSeconds(8), jmsConsumer::stop);
+        stop.set(false);
+        jmsConsumer.start();
+
+        mock.assertIsSatisfied();
+    }
+
     @Test
     void stoppedConsumerLeavesTheMessagesOnTheQueue() throws Exception {
         String queue = queue("stopped", "");
