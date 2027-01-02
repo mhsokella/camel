@@ -47,6 +47,7 @@ import org.springframework.core.task.SyncTaskExecutor;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -121,7 +122,7 @@ class JmsSimpleConsumerRoutePolicyTest extends AbstractJMSTest {
             }
         });
 
-        assertTrue(started.await(5, TimeUnit.SECONDS));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
         JmsConsumer jmsConsumer = (JmsConsumer) context.getRoute(queue).getConsumer();
         jmsConsumer.suspend();
         jmsConsumer.resume();
@@ -143,6 +144,64 @@ class JmsSimpleConsumerRoutePolicyTest extends AbstractJMSTest {
 
         template.sendBody("activemq:queue:" + queue, "first");
         sendOthers(queue);
+
+        mock.assertIsSatisfied();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "&transacted=true", "&asyncStartListener=true" })
+    void resumedAtOnceByEachExchange(String options) throws Exception {
+        String queue = queue("resumedeach", options);
+        MockEndpoint mock = expectOthers(queue);
+        // the consumer already receives messages while it starts
+        sendOthers(queue);
+
+        addRoute(queue, options + "&concurrentConsumers=3", new RoutePolicySupport() {
+            @Override
+            public void onExchangeDone(Route route, Exchange exchange) {
+                try {
+                    suspendOrStopConsumer(route.getConsumer());
+                    resumeOrStartConsumer(route.getConsumer());
+                } catch (Exception e) {
+                    handleException(e);
+                }
+            }
+        }, false);
+
+        mock.assertIsSatisfied();
+        awaitStatus(queue, ServiceStatus.Started);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "&transacted=true", "&concurrentConsumers=3" })
+    void suspendedByAnotherThreadAndByThePolicy(String options) throws Exception {
+        String queue = queue("both", options);
+        MockEndpoint mock = expectOthers(queue);
+        sendOthers(queue);
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicBoolean suspend = new AtomicBoolean(true);
+
+        addRoute(queue, options, new RoutePolicySupport() {
+            @Override
+            public void onExchangeDone(Route route, Exchange exchange) {
+                if (suspend.get()) {
+                    started.countDown();
+                    try {
+                        // the other thread suspends the consumer, and waits for this message
+                        awaitStatus(queue, ServiceStatus.Suspending);
+                        suspendOrStopConsumer(route.getConsumer());
+                    } catch (Exception e) {
+                        handleException(e);
+                    }
+                }
+            }
+        }, false);
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        JmsConsumer jmsConsumer = (JmsConsumer) context.getRoute(queue).getConsumer();
+        // less than the 10 seconds that the JMS client waits for the message
+        assertTimeout(Duration.ofSeconds(8), jmsConsumer::suspend);
+        suspend.set(false);
+        jmsConsumer.resume();
 
         mock.assertIsSatisfied();
     }

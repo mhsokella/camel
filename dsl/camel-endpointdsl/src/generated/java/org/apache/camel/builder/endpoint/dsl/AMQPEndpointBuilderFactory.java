@@ -543,7 +543,8 @@ public interface AMQPEndpointBuilderFactory {
          * persistent delivery (PERSISTENT) or not (NON_PERSISTENT). Takes
          * effect only when the QoS options of the endpoint of the consumer are
          * used (see explicitQosEnabled). With preserveMessageQos, a
-         * JMSDeliveryMode header of the reply overrides it.
+         * JMSDeliveryMode header of the reply overrides it, also one that the
+         * reply keeps from the request.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -562,7 +563,8 @@ public interface AMQPEndpointBuilderFactory {
          * persistent delivery (PERSISTENT) or not (NON_PERSISTENT). Takes
          * effect only when the QoS options of the endpoint of the consumer are
          * used (see explicitQosEnabled). With preserveMessageQos, a
-         * JMSDeliveryMode header of the reply overrides it.
+         * JMSDeliveryMode header of the reply overrides it, also one that the
+         * reply keeps from the request.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 

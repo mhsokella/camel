@@ -4541,9 +4541,12 @@ is 1 by default. Before, the thread pool processed all messages that arrived at 
 was done also committed or acknowledged the others in progress, and one of them that failed later was lost. Increase
 `concurrentConsumers` when you need more messages at the same time. Stopping or suspending the consumer now waits for the
 messages in progress, unless a route policy does it on the thread of the JMS session, and the consumer processes the
-messages that it still receives meanwhile, also with `acceptMessagesWhileStopping=false`. The logs of the route show the
-name of a thread of the JMS client instead of a `JmsConsumer` thread of Camel. To get the thread pool back, set a
-`taskExecutor`. This is also for a custom listener container that extends the `SimpleMessageListenerContainer` of Spring.
+messages that it still receives meanwhile, also with `acceptMessagesWhileStopping=false`. When the route continues on
+another thread (such as with `threads()`) and a route policy suspends or stops the consumer there, that can take until the
+JMS client gives up waiting for the message in progress (about 10 seconds with ActiveMQ Artemis). Use
+`asyncConsumer=true` for such a route when it is not transacted. The logs of the route show the name of a thread of the JMS
+client instead of a `JmsConsumer` thread of Camel. To get the thread pool back, set a `taskExecutor`. This is also for a
+custom listener container that extends the `SimpleMessageListenerContainer` of Spring.
 
 The reply consumer of request/reply no longer ignores `idleReceivesPerTaskLimit=0`. This value is not valid and now
 fails, as it already did for a consumer.

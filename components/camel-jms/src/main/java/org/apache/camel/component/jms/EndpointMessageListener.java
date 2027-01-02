@@ -115,6 +115,15 @@ public class EndpointMessageListener implements SessionAwareMessageListener {
         return messageListener != null && CURRENT.get() == messageListener;
     }
 
+    /**
+     * Whether the current thread processes a message of the given consumer, also when the consumer no longer uses the
+     * listener container that received it.
+     */
+    static boolean isProcessingOnCurrentThread(JmsConsumer consumer) {
+        EndpointMessageListener current = CURRENT.get();
+        return current != null && current.consumer == consumer;
+    }
+
     private void doOnMessage(Message message, Session session) throws JMSException {
         LOG.trace("onMessage START");
 

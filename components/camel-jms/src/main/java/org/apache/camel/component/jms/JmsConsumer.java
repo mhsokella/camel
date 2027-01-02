@@ -176,6 +176,35 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
         }
     }
 
+    /**
+     * Suspends this consumer. For a thread that processes a message of this consumer (such as for a route policy),
+     * there is nothing to do while another thread suspends or stops the consumer. It does not wait for that thread,
+     * which can hold the lock of this service until the message is processed.
+     */
+    @Override
+    public void suspend() {
+        if (!EndpointMessageListener.isProcessingOnCurrentThread(this)) {
+            super.suspend();
+            return;
+        }
+        try {
+            while (!lock.tryLock(100, TimeUnit.MILLISECONDS)) {
+                if (isSuspending() || isStopping()) {
+                    LOG.debug("Another thread already suspends or stops the consumer of {}", getEndpoint());
+                    return;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        try {
+            super.suspend();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     @Override
     protected void doStart() throws Exception {
         super.doStart();
@@ -337,22 +366,28 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
             throw e;
         }
 
+        boolean suspended = false;
+        boolean detached = true;
         containerLock.lock();
         try {
             if (listenerContainer == container) {
                 startOnResume = false;
-                if (start && isSuspendingOrSuspended()) {
-                    // suspended while this task was starting the container, and doSuspend may have run before
-                    // container.start(): stop it here. Under the lock, so a resume that follows reads initialized
-                    // after this stop and starts the container again
-                    LOG.debug("Stopping listener container {} on destination {} as the consumer was suspended",
-                            container, getDestinationName(container));
-                    container.stop();
-                }
-                return;
+                detached = false;
+                suspended = start && isSuspendingOrSuspended();
             }
         } finally {
             containerLock.unlock();
+        }
+        if (suspended) {
+            // suspended while this task was starting the container, and doSuspend may have run before
+            // container.start(): stop it here, and start it again when the consumer was resumed meanwhile
+            LOG.debug("Stopping listener container {} on destination {} as the consumer was suspended",
+                    container, getDestinationName(container));
+            container.stop();
+            startIfResumed(container);
+        }
+        if (!detached) {
+            return;
         }
         // the consumer was stopped while this task was starting the container, and its stop may have run before
         // container.start(): stop and destroy it here
@@ -605,16 +640,44 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
     }
 
     /**
-     * Starts the listener container, unless the consumer is suspended again, or was stopped (which detached it).
+     * Starts the listener container, unless the consumer is suspended again, or was stopped (which detached it). When
+     * the consumer changes meanwhile, the listener container follows it. Nobody waits for it, so a failure is logged.
+     * <p/>
+     * The listener container is started and stopped without the containerLock: both wait for a stop that is in
+     * progress, which waits for the messages in progress, and a route policy may need the lock to resume the consumer
+     * for one of them.
      */
     private void startIfResumed(AbstractMessageListenerContainer container) {
-        containerLock.lock();
         try {
-            if (listenerContainer == container && initialized && isStartingOrStarted()) {
-                startListenerContainer(container);
+            boolean started = false;
+            while (true) {
+                boolean detached;
+                boolean resumed;
+                containerLock.lock();
+                try {
+                    detached = listenerContainer != container;
+                    resumed = !detached && initialized && isStartingOrStarted();
+                } finally {
+                    containerLock.unlock();
+                }
+                if (resumed == started) {
+                    return;
+                }
+                if (resumed) {
+                    startListenerContainer(container);
+                } else {
+                    container.stop();
+                    if (detached) {
+                        // the stop of the consumer may have destroyed it before this start
+                        container.destroy();
+                        return;
+                    }
+                }
+                started = resumed;
             }
-        } finally {
-            containerLock.unlock();
+        } catch (RuntimeException | Error e) {
+            LOG.warn("Error starting listener container on destination: {}. This exception will be ignored.",
+                    getDestinationName(container), e);
         }
     }
 
@@ -822,8 +885,13 @@ public class JmsConsumer extends DefaultConsumer implements Suspendable {
             if (EndpointMessageListener.isProcessingOnCurrentThread(container.getMessageListener())
                     && getListenerCalledByTheJmsClient(container) != null && getEndpoint().getComponent() != null) {
                 // a suspend by the same message listener may not have ended, as it waits for this thread: do not wait for it
-                getEndpoint().getComponent().getStopListenerContainerExecutorService()
-                        .execute(() -> startIfResumed(container));
+                try {
+                    getEndpoint().getComponent().getStopListenerContainerExecutorService()
+                            .execute(() -> startIfResumed(container));
+                } catch (RejectedExecutionException e) {
+                    // the component stopped meanwhile
+                    startListenerContainer(container);
+                }
             } else {
                 startListenerContainer(container);
             }

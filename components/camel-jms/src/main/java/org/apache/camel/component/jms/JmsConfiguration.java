@@ -321,7 +321,8 @@ public class JmsConfiguration implements Cloneable {
     @UriParam(defaultValue = "true", label = "consumer",
               description = "Whether the consumer sends its replies of request/reply with persistent delivery (PERSISTENT) or not"
                             + " (NON_PERSISTENT). Takes effect only when the QoS options of the endpoint of the consumer are used "
-                            + "(see explicitQosEnabled). With preserveMessageQos, a JMSDeliveryMode header of the reply overrides it.")
+                            + "(see explicitQosEnabled). With preserveMessageQos, a JMSDeliveryMode header of the reply overrides it, "
+                            + "also one that the reply keeps from the request.")
     private boolean replyToDeliveryPersistent = true;
     @UriParam(label = "consumer",
               description = "The JMS message selector (an SQL-92 conditional expression on the JMS headers and properties of the "
@@ -1669,7 +1670,8 @@ public class JmsConfiguration implements Cloneable {
     /**
      * Whether the consumer sends its replies of request/reply with persistent delivery (PERSISTENT) or not
      * (NON_PERSISTENT). Takes effect only when the QoS options of the endpoint of the consumer are used (see
-     * explicitQosEnabled). With preserveMessageQos, a JMSDeliveryMode header of the reply overrides it.
+     * explicitQosEnabled). With preserveMessageQos, a JMSDeliveryMode header of the reply overrides it, also one that
+     * the reply keeps from the request.
      */
     public void setReplyToDeliveryPersistent(boolean replyToDeliveryPersistent) {
         this.replyToDeliveryPersistent = replyToDeliveryPersistent;
