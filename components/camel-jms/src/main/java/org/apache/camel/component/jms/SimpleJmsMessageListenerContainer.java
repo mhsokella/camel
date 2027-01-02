@@ -41,10 +41,15 @@ import org.springframework.jms.support.JmsUtils;
  */
 public class SimpleJmsMessageListenerContainer extends SimpleMessageListenerContainer {
 
+    // the time for a message that the JMS client already delivers to arrive here, before its JMS consumer is closed
+    private static final long ARRIVAL_MILLIS = 100;
+
     private final JmsEndpoint endpoint;
     private final Lock processingLock = new ReentrantLock();
     private final Condition processed = processingLock.newCondition();
     private final ThreadLocal<Boolean> processingThread = new ThreadLocal<>();
+    // held to close a JMS consumer, or to roll back a message that arrives meanwhile
+    private final Lock closingLock = new ReentrantLock();
     private final Map<Session, MessageConsumer> jmsConsumers = new ConcurrentHashMap<>();
     // guarded by the processingLock: the messages in progress, and whether the container waits for them to shut down, and
     // closes the JMS consumers after that
@@ -104,10 +109,10 @@ public class SimpleJmsMessageListenerContainer extends SimpleMessageListenerCont
     private boolean beginMessage() {
         processingLock.lock();
         try {
+            processing++;
             if (closing) {
                 return false;
             }
-            processing++;
         } finally {
             processingLock.unlock();
         }
@@ -131,43 +136,63 @@ public class SimpleJmsMessageListenerContainer extends SimpleMessageListenerCont
             processingLock.unlock();
         }
         try {
-            JmsUtils.closeMessageConsumer(jmsConsumers.get(session));
+            JmsUtils.closeMessageConsumer(jmsConsumers.remove(session));
         } finally {
-            processingLock.lock();
-            try {
-                processing--;
-                processed.signalAll();
-            } finally {
-                processingLock.unlock();
-            }
+            messageDone();
+        }
+    }
+
+    private void messageDone() {
+        processingLock.lock();
+        try {
+            processing--;
+            processed.signalAll();
+        } finally {
+            processingLock.unlock();
         }
     }
 
     /**
      * Leaves a message that arrives while the JMS consumers are closed to the broker, which delivers it again as it is
-     * not acknowledged or committed.
+     * rolled back, or recovered with CLIENT_ACKNOWLEDGE. A pooled session is not closed, so the message would otherwise
+     * stay in progress there.
      */
     private void leaveMessage(Session session) {
+        boolean locked = false;
         try {
-            if (session.getTransacted()) {
-                // a JMS client can defer the close to the end of the transaction
-                rollbackIfNecessary(session);
-            }
+            // the ActiveMQ client defers the close to the end of the transaction, and would never close the JMS consumer
+            // when the transaction ends just before. Other clients wait for this thread in the close, so do not wait long
+            locked = closingLock.tryLock(1, TimeUnit.SECONDS);
+            rollbackIfNecessary(session);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (JMSException e) {
             logger.debug("Error rolling back a message while the container shuts down. This exception will be ignored.", e);
+        } finally {
+            try {
+                JmsUtils.closeMessageConsumer(jmsConsumers.get(session));
+            } finally {
+                if (locked) {
+                    closingLock.unlock();
+                }
+                messageDone();
+            }
         }
-        JmsUtils.closeMessageConsumer(jmsConsumers.get(session));
     }
 
     /**
      * Closes the JMS consumers and sessions once the messages in progress are acknowledged or committed. A JMS client
      * can forget these messages when another thread closes the consumer (ActiveMQ does), and the broker then delivers
      * them again.
+     * <p/>
+     * This waits as long as the messages take, or until the waiting thread is interrupted. {@link JmsConsumer} calls it
+     * on a thread of the component, and gives up waiting for it earlier.
      */
     @Override
     protected void doShutdown() throws JMSException {
         if (processingThread.get() == null && isAcknowledgedByContainer()) {
             awaitProcessed();
+            closeConsumers();
         }
         try {
             super.doShutdown();
@@ -189,18 +214,47 @@ public class SimpleJmsMessageListenerContainer extends SimpleMessageListenerCont
     }
 
     private void awaitProcessed() {
-        long nanos = TimeUnit.MILLISECONDS
-                .toNanos(endpoint.getCamelContext().getExecutorServiceManager().getShutdownAwaitTermination());
         processingLock.lock();
         try {
             shuttingDown = true;
-            while (processing > 0 && nanos > 0) {
-                nanos = processed.awaitNanos(nanos);
+            // leave a busy JMS consumer to the thread of its next message, which closes it. The ActiveMQ client starts a
+            // transaction before the message arrives here, and a rollback by the close of the JMS session at that time can
+            // keep it from closing the JMS consumer, which then holds the messages that follow
+            long nanos = TimeUnit.MILLISECONDS.toNanos(ARRIVAL_MILLIS);
+            while (processing > 0 || nanos > 0 && !jmsConsumers.isEmpty()) {
+                if (processing > 0) {
+                    processed.await();
+                } else {
+                    nanos = processed.awaitNanos(nanos);
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
             closing = true;
+            processingLock.unlock();
+        }
+    }
+
+    /**
+     * Closes the JMS consumers, and waits for the messages that arrived meanwhile and are left to the broker, before
+     * the JMS sessions are closed.
+     */
+    private void closeConsumers() {
+        closingLock.lock();
+        try {
+            jmsConsumers.values().forEach(JmsUtils::closeMessageConsumer);
+        } finally {
+            closingLock.unlock();
+        }
+        processingLock.lock();
+        try {
+            while (processing > 0) {
+                processed.await();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
             processingLock.unlock();
         }
     }

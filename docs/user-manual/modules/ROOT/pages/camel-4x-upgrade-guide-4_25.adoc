@@ -4544,9 +4544,16 @@ messages in progress, unless a route policy does it on the thread of the JMS ses
 messages that it still receives meanwhile, also with `acceptMessagesWhileStopping=false`. When the route continues on
 another thread (such as with `threads()`) and a route policy suspends or stops the consumer there, that can take until the
 JMS client gives up waiting for the message in progress (about 10 seconds with ActiveMQ Artemis). Use
-`asyncConsumer=true` for such a route when it is not transacted. The logs of the route show the name of a thread of the JMS
-client instead of a `JmsConsumer` thread of Camel. To get the thread pool back, set a `taskExecutor`. This is also for a
-custom listener container that extends the `SimpleMessageListenerContainer` of Spring.
+`asyncConsumer=true` for such a route when it is not transacted.
+
+Suspending such a consumer of a queue now also closes its JMS consumers, and resuming it creates new ones, so that the
+messages sent meanwhile stay on the queue. A pooled connection, which camel-activemq and camel-activemq6 use by default,
+ignores the stop of a connection. A consumer of a topic, or with a `clientId`, keeps its JMS consumers, and with a pooled
+connection it still processes messages while it is suspended.
+
+The logs of the route show the name of a thread of the JMS client instead of a `JmsConsumer` thread of Camel. To get the
+thread pool back, set a `taskExecutor`. This is also for a custom listener container that extends the
+`SimpleMessageListenerContainer` of Spring.
 
 The reply consumer of request/reply no longer ignores `idleReceivesPerTaskLimit=0`. This value is not valid and now
 fails, as it already did for a consumer.

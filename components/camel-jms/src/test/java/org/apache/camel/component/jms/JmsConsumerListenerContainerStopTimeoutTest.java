@@ -462,7 +462,11 @@ public class JmsConsumerListenerContainerStopTimeoutTest {
         MockEndpoint.assertIsSatisfied(context, 20, TimeUnit.SECONDS);
         assertTrue(consumer.isSuspended(), "the consumer is suspended");
         // the suspend did not give up waiting for the listener container
-        assertSame(container, consumer.getListenerContainer(), "the suspended consumer keeps its listener container");
+        if ("Default".equals(type)) {
+            assertSame(container, consumer.getListenerContainer(), "the suspended consumer keeps its listener container");
+        } else {
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !container.isActive());
+        }
         List<String> warnings = events.stream().filter(e -> e.getLevel() == Level.WARN)
                 .map(e -> e.getMessage().getFormattedMessage()).filter(m -> m.contains(listenerQueue)).toList();
         assertEquals(List.of(), warnings, "no WARN");
@@ -508,7 +512,7 @@ public class JmsConsumerListenerContainerStopTimeoutTest {
         suspend.get(10, TimeUnit.SECONDS);
         MockEndpoint.assertIsSatisfied(context);
         assertTrue(consumer.isSuspended(), "the consumer is suspended");
-        assertSame(container, consumer.getListenerContainer(), "the suspended consumer keeps its listener container");
+        assertFalse(container.isActive(), "the suspended consumer closes its listener container");
         List<String> warnings = events.stream().filter(e -> e.getLevel() == Level.WARN)
                 .map(e -> e.getMessage().getFormattedMessage()).filter(m -> m.contains(slowQueue)).toList();
         assertEquals(List.of(), warnings, "no WARN");
