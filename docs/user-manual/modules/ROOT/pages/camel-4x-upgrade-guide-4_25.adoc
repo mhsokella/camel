@@ -4551,6 +4551,9 @@ messages sent meanwhile stay on the queue. A pooled connection, which camel-acti
 ignores the stop of a connection. A consumer of a topic, or with a `clientId`, keeps its JMS consumers, and with a pooled
 connection it still processes messages while it is suspended.
 
+With `transacted=true` or `CLIENT_ACKNOWLEDGE`, stopping or suspending a consumer that has no messages now takes about
+100 milliseconds longer, as it gives a message that is already on its way the time to arrive.
+
 The logs of the route show the name of a thread of the JMS client instead of a `JmsConsumer` thread of Camel. To get the
 thread pool back, set a `taskExecutor`. This is also for a custom listener container that extends the
 `SimpleMessageListenerContainer` of Spring.
